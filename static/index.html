@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Document Q&amp;A</title>
+<style>
+  :root { --bg:#fafaf9; --fg:#1c1917; --muted:#78716c; --card:#fff; --line:#e7e5e4; --accent:#4f46e5; --warn:#b45309; --ok:#15803d; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#1c1917; --fg:#f5f5f4; --muted:#a8a29e; --card:#292524; --line:#44403c; --accent:#818cf8; --warn:#fbbf24; --ok:#4ade80; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  p.sub, .note, .meta { color: var(--muted); }
+  p.sub { margin: 0 0 16px; }
+  .note, .meta { font-size: .85rem; }
+  input[type=text] { flex:1; min-width:220px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--fg); font:inherit; }
+  .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin:12px 0; }
+  select, button { font:inherit; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--fg); }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin:12px 0; }
+  .answer { font-size:1.1rem; margin:0 0 8px; }
+  .badge { display:inline-block; padding:1px 8px; border-radius:999px; font-size:.8rem; border:1px solid var(--line); margin-right:6px; }
+  .badge.ok { color:var(--ok); border-color:var(--ok); }
+  .badge.warn { color:var(--warn); border-color:var(--warn); }
+  blockquote { margin:8px 0 0; padding:6px 12px; border-left:3px solid var(--accent); color:var(--muted); font-size:.92rem; white-space:pre-wrap; }
+  details { margin-top:10px; color:var(--muted); font-size:.9rem; }
+  .chips button { font-size:.85rem; padding:4px 10px; margin:2px 4px 2px 0; cursor:pointer; }
+  .err { color:#dc2626; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Document Q&amp;A</h1>
+  <p class="sub">Ask about a fictional company handbook (leave, remote work, security, expenses, onboarding). Answers cite their source passage; if the documents don't say, it says so.</p>
+  <div class="row"><input type="text" id="q" placeholder="e.g. How many days of annual leave do I get?" maxlength="500"><button class="primary" id="go">Ask</button></div>
+  <div class="chips" id="chips"></div>
+  <div class="row">
+    <label>Retrieval <select id="mode"><option value="hybrid">Hybrid</option><option value="bm25">BM25 only</option><option value="dense">Embeddings only</option></select></label>
+    <label>Chunking <select id="chunking"><option value="section">By section</option><option value="fixed">Fixed size</option></select></label>
+  </div>
+  <p class="note">Sample documents only. Questions are sent to a third-party LLM (Groq) when enabled; don't enter sensitive data.</p>
+  <div id="out"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const examples = ["Can I work from Spain for a month?", "Who do I tell if I get a suspicious email?", "How long do I have to submit an expense report?", "What is the dress code?"];
+$("chips").innerHTML = examples.map((e) => `<button type="button">${esc(e)}</button>`).join("");
+$("chips").onclick = (ev) => { if (ev.target.tagName === "BUTTON") { $("q").value = ev.target.textContent; ask(); } };
+$("go").onclick = ask;
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter") ask(); });
+
+async function ask() {
+  const btn = $("go"), out = $("out");
+  btn.disabled = true; out.innerHTML = "<p class='note'>Searching...</p>";
+  try {
+    const res = await fetch("/api/ask", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: $("q").value, mode: $("mode").value, chunking: $("chunking").value, top_k: 4 }),
+    });
+    if (!res.ok) throw new Error(res.status === 429 ? "Too many requests - wait a minute." : res.status === 422 ? "Please type a question." : "Something went wrong.");
+    const d = await res.json();
+    let html = `<div class="card"><p class="answer">${esc(d.answer)}</p>`;
+    if (!d.answerable) html += `<span class="badge warn">not found in the documents</span>`;
+    else html += d.verification && d.verification.supported
+      ? `<span class="badge ok">passed faithfulness check</span>`
+      : `<span class="badge warn">could not verify against the cited text</span>`;
+    html += `<span class="badge">answered by: ${esc(d.generator)}</span>`;
+    for (const c of d.citations) html += `<blockquote><strong>${esc(c.doc)}${c.heading ? " / " + esc(c.heading) : ""}</strong> [${esc(c.id)}]\n${esc(c.text)}</blockquote>`;
+    html += `<details><summary>Retrieved passages</summary>${d.retrieved.map((r, i) => `${i + 1}. ${esc(r.id)} ${r.heading ? "(" + esc(r.heading) + ")" : ""} - score ${r.score}, BM25 rank ${r.bm25_rank ?? "none"}, embedding rank ${r.dense_rank}`).join("<br>")}</details></div>`;
+    out.innerHTML = html;
+  } catch (e) { out.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  finally { btn.disabled = false; }
+}
+</script>
+</body>
+</html>
