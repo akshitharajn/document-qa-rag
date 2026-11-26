@@ -2,3 +2,5 @@ fastapi
 uvicorn[standard]
 httpx
 fastembed
+python-multipart
+pypdf

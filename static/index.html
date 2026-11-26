@@ -13,46 +13,115 @@
   body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 system-ui, sans-serif; }
   main { max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; }
   h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  h2 { font-size: 1rem; margin: 0 0 8px; }
   p.sub, .note, .meta { color: var(--muted); }
   p.sub { margin: 0 0 16px; }
   .note, .meta { font-size: .85rem; }
-  input[type=text] { flex:1; min-width:220px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--fg); font:inherit; }
+  input[type=text], textarea { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--fg); font:inherit; }
+  textarea { min-height:90px; }
   .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin:12px 0; }
+  .row input[type=text] { flex:1; min-width:220px; width:auto; }
   select, button { font:inherit; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--fg); }
   button.primary { background:var(--accent); color:#fff; border-color:var(--accent); cursor:pointer; }
-  button:disabled { opacity:.6; cursor:wait; }
+  button { cursor:pointer; } button:disabled { opacity:.6; cursor:wait; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin:12px 0; }
+  .source { border-left:4px solid var(--accent); }
   .answer { font-size:1.1rem; margin:0 0 8px; }
   .badge { display:inline-block; padding:1px 8px; border-radius:999px; font-size:.8rem; border:1px solid var(--line); margin-right:6px; }
-  .badge.ok { color:var(--ok); border-color:var(--ok); }
-  .badge.warn { color:var(--warn); border-color:var(--warn); }
+  .badge.ok { color:var(--ok); border-color:var(--ok); } .badge.warn { color:var(--warn); border-color:var(--warn); }
   blockquote { margin:8px 0 0; padding:6px 12px; border-left:3px solid var(--accent); color:var(--muted); font-size:.92rem; white-space:pre-wrap; }
   details { margin-top:10px; color:var(--muted); font-size:.9rem; }
-  .chips button { font-size:.85rem; padding:4px 10px; margin:2px 4px 2px 0; cursor:pointer; }
+  details > summary { cursor:pointer; color:var(--fg); }
+  .chips button { font-size:.85rem; padding:4px 10px; margin:2px 4px 2px 0; }
   .err { color:#dc2626; }
 </style>
 </head>
 <body>
 <main>
   <h1>Document Q&amp;A</h1>
-  <p class="sub">Ask about a fictional company handbook (leave, remote work, security, expenses, onboarding). Answers cite their source passage; if the documents don't say, it says so.</p>
+  <p class="sub">Ask a question about a set of documents. Every answer cites the passage it came from, and if the documents don't say, it says so.</p>
+
+  <div class="card source" id="source">
+    <h2 id="sourceTitle">Asking: sample company handbook</h2>
+    <p class="meta" id="sourceMeta">A fictional handbook (leave, remote work, security, expenses, onboarding). Or upload your own documents below.</p>
+    <button type="button" id="clearBtn" hidden>Remove my documents and use the sample handbook</button>
+  </div>
+
+  <details id="uploadBox">
+    <summary><strong>Use your own documents</strong></summary>
+    <div class="card">
+      <div class="row"><input type="file" id="files" multiple accept=".txt,.md,.pdf"> <button type="button" id="uploadBtn" class="primary">Upload</button></div>
+      <p class="note">Up to 5 files (.txt, .md, .pdf), 2 MB each. Scanned PDFs without text are not supported.</p>
+      <p class="meta">or paste text</p>
+      <textarea id="paste" placeholder="Paste a policy, notes, an article..."></textarea>
+      <div class="row"><button type="button" id="pasteBtn">Use pasted text</button></div>
+      <p class="note"><strong>Privacy:</strong> your documents are kept in memory only (never saved to disk), deleted after <span id="ttl">30</span> minutes without use or when you remove them. Your text and questions are sent to a third-party LLM (Groq) to answer. Don't upload anything confidential.</p>
+      <div id="uploadMsg" class="note"></div>
+    </div>
+  </details>
+
   <div class="row"><input type="text" id="q" placeholder="e.g. How many days of annual leave do I get?" maxlength="500"><button class="primary" id="go">Ask</button></div>
   <div class="chips" id="chips"></div>
   <div class="row">
     <label>Retrieval <select id="mode"><option value="hybrid">Hybrid</option><option value="bm25">BM25 only</option><option value="dense">Embeddings only</option></select></label>
-    <label>Chunking <select id="chunking"><option value="section">By section</option><option value="fixed">Fixed size</option></select></label>
+    <label id="chunkLabel">Chunking <select id="chunking"><option value="section">By section</option><option value="fixed">Fixed size</option></select></label>
   </div>
-  <p class="note">Sample documents only. Questions are sent to a third-party LLM (Groq) when enabled; don't enter sensitive data.</p>
   <div id="out"></div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const examples = ["Can I work from Spain for a month?", "Who do I tell if I get a suspicious email?", "How long do I have to submit an expense report?", "What is the dress code?"];
-$("chips").innerHTML = examples.map((e) => `<button type="button">${esc(e)}</button>`).join("");
+let sessionId = null;
+
+const samples = ["Can I work from Spain for a month?", "Who do I tell if I get a suspicious email?", "How long do I have to submit an expense report?", "What is the dress code?"];
+function showChips() {
+  $("chips").innerHTML = sessionId ? "" : samples.map((e) => `<button type="button">${esc(e)}</button>`).join("");
+}
+showChips();
 $("chips").onclick = (ev) => { if (ev.target.tagName === "BUTTON") { $("q").value = ev.target.textContent; ask(); } };
 $("go").onclick = ask;
 $("q").addEventListener("keydown", (e) => { if (e.key === "Enter") ask(); });
+
+function useSession(d) {
+  sessionId = d.session_id;
+  $("sourceTitle").textContent = `Asking: your documents (${d.documents.length})`;
+  $("sourceMeta").innerHTML = d.documents.map((x) => `${esc(x.name)} (${x.passages} passages)`).join(", ") + `. Expires after ${d.expires_after_minutes} minutes without use.`;
+  $("clearBtn").hidden = false; $("chunkLabel").hidden = true; $("out").innerHTML = ""; $("q").placeholder = "Ask about your documents...";
+  $("ttl").textContent = d.expires_after_minutes;
+  $("uploadBox").open = false; showChips();
+}
+function useSample() {
+  sessionId = null;
+  $("sourceTitle").textContent = "Asking: sample company handbook";
+  $("sourceMeta").textContent = "A fictional handbook (leave, remote work, security, expenses, onboarding). Or upload your own documents below.";
+  $("clearBtn").hidden = true; $("chunkLabel").hidden = false; $("out").innerHTML = ""; showChips();
+  $("q").placeholder = "e.g. How many days of annual leave do I get?";
+}
+
+async function send(url, options, btn, msg) {
+  btn.disabled = true; $("uploadMsg").textContent = msg;
+  try {
+    const res = await fetch(url, options);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail && typeof body.detail === "string" ? body.detail : "Upload failed.");
+    useSession(body); $("uploadMsg").textContent = "";
+  } catch (e) { $("uploadMsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  finally { btn.disabled = false; }
+}
+$("uploadBtn").onclick = () => {
+  const files = $("files").files;
+  if (!files.length) { $("uploadMsg").textContent = "Choose at least one file first."; return; }
+  const form = new FormData(); for (const f of files) form.append("files", f);
+  send("/api/upload", { method: "POST", body: form }, $("uploadBtn"), "Reading and indexing your documents...");
+};
+$("pasteBtn").onclick = () => {
+  send("/api/upload-text", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: $("paste").value, name: "pasted-text" }) },
+    $("pasteBtn"), "Indexing your text...");
+};
+$("clearBtn").onclick = async () => {
+  if (sessionId) await fetch(`/api/session/${encodeURIComponent(sessionId)}`, { method: "DELETE" }).catch(() => {});
+  useSample();
+};
 
 async function ask() {
   const btn = $("go"), out = $("out");
@@ -60,8 +129,9 @@ async function ask() {
   try {
     const res = await fetch("/api/ask", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question: $("q").value, mode: $("mode").value, chunking: $("chunking").value, top_k: 4 }),
+      body: JSON.stringify({ question: $("q").value, mode: $("mode").value, chunking: $("chunking").value, top_k: 4, session_id: sessionId }),
     });
+    if (res.status === 410) { useSample(); throw new Error("Your uploaded documents expired or were removed. Please upload them again."); }
     if (!res.ok) throw new Error(res.status === 429 ? "Too many requests - wait a minute." : res.status === 422 ? "Please type a question." : "Something went wrong.");
     const d = await res.json();
     let html = `<div class="card"><p class="answer">${esc(d.answer)}</p>`;
